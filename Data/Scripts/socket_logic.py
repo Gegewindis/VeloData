@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 KEY = b"VeloDataTestKey1"
-CHUNK_SIZE = 65536 # 4kb
+CHUNK_SIZE = 65536 # 64kb
 
 # RECIEVED_DIR = "Recieved_files/"
 SEND_DIR = "Sending_files/"
@@ -41,7 +41,17 @@ def senderConnect(hostName: str, port: int) -> socket | None:
     except (OSError, ValueError, OverflowError) as e:
         print(e)
         return None
-    
+
+def uniquePath(folder: str, fileName: str) -> str:
+    """Returns a path that doesn't overwrite an existing file"""
+    original = Path(folder) / fileName
+    path = original
+    n = 1
+    while path.exists():
+        path = original.with_name(f"{original.stem} ({n}){original.suffix}")
+        n += 1
+    return str(path)
+
 class RecieverThread(QThread):
     statusFunc = Signal(str)
     downloadFunc = Signal(object)
@@ -132,7 +142,7 @@ class RecieverThread(QThread):
         cypher = AES.new(KEY, AES.MODE_EAX, nonce=nonce)
         cypher.update(header)
 
-        finalPath = os.path.join(RECIEVED_DIR, fileName)
+        finalPath = uniquePath(RECIEVED_DIR, fileName)
         tempPath = finalPath + ".part"
 
         try:

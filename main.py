@@ -36,6 +36,7 @@ class MainWindow(QMainWindow):
 
         # Labels
         self.ui.usingIPLabel.setText(f"IP: {SL.getUserIp()}")
+        self.ui.destinationLineEdit.setText("192.168.1.")
         self.ui.dropFileLabel.fileDropped.connect(self.on_dropped_file)
 
     # Callback methods
