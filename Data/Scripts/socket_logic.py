@@ -24,15 +24,7 @@ _RESERVED = {"CON", "PRN", "AUX", "NUL",
              *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
 
-def _validateName(name: str) -> None:
-    if _FORBIDDEN.search(name):
-        raise ValueError("Forbidden character in file name")
-    if name in (".", ".."):
-        raise ValueError("Bad file name")
-    if name != name.rstrip(" ."):
-        raise ValueError("File name ends with a dot or space")
-    if name.split(".")[0].upper() in _RESERVED:
-        raise ValueError("Reserved file name")
+
 
 def setUpReciever() -> tuple[socket, int]:
     serverSocket = socket(AF_INET, SOCK_STREAM)
@@ -55,47 +47,55 @@ def senderConnect(hostName : str | int, port: int) -> socket:
 class RecieverThread(QThread):
     statusFunc = Signal(str)
     downloadFunc = Signal(object)
+    
     def __init__(self, serverSocket: socket):
         super().__init__()
         self.running = True
-        self.connected = False
         self.serverSocket = serverSocket
         self.serverSocket.settimeout(1.0)
-        self.client = None
 
     def run(self):
-        try: 
-            while self.running:
-                if not self.connected:
-                    try: 
-                        self.client, addr = self.serverSocket.accept()
-                        self.client.settimeout(1.0)
-                        self.connected = True
-                        self.statusFunc.emit("green")
-                    except TimeoutError:
-                        continue
-                    except OSError:
-                        break    
-                else:
-                    try:
-                        size = self.recieveFile(self.client)
-                        self.downloadFunc.emit(size)
-                    except InterruptedError:                 # stop() was called
-                        break
-                    except Exception as e:
-                        #self.errorOccurred.emit(str(e))   # later
-                        print(str(e))
-                        self.statusFunc.emit("orange")
-                        self.connected = False
-                        self.client.close()
-                        self.client = None
+        """Wait for clients and serve them one at a time."""
+        while self.running:
+            try:
+                client, _ = self.serverSocket.accept()
+            except TimeoutError:
+                continue        # nobody yet, check self.running again
+            except OSError:
+                break           # server socket was closed
 
-        finally:
-            if self.client:           # the worker closes its own socket on the way out
-                self.client.close()
-                self.client = None
+            with client:        # always closes the client, however we leave
+                client.settimeout(1.0)
+                self.statusFunc.emit("green")
+                self._serve(client)
 
-    def recieve(self, sock: socket, size: int) -> bytes:
+    def stop(self) -> None:
+        self.running = False
+
+    def _serve(self, client: socket):
+        """Receive files until stopped or the connection fails."""
+        while self.running:
+            try:
+                size = self._recieveFile(client)
+            except InterruptedError:    # stop() was called
+                return
+            except Exception as e:
+                print(e)                # later: self.errorOccurred.emit(str(e))
+                self.statusFunc.emit("orange")
+                return
+            self.downloadFunc.emit(size)
+
+    def _validateName(self, name: str) -> None:
+        if _FORBIDDEN.search(name):
+            raise ValueError("Forbidden character in file name")
+        if name in (".", ".."):
+            raise ValueError("Bad file name")
+        if name != name.rstrip(" ."):
+            raise ValueError("File name ends with a dot or space")
+        if name.split(".")[0].upper() in _RESERVED:
+            raise ValueError("Reserved file name")
+
+    def _recieve(self, sock: socket, size: int) -> bytes:
         data = bytearray()
         while len(data) < size:
             if not self.running:
@@ -103,7 +103,7 @@ class RecieverThread(QThread):
             try:
                 chunk = sock.recv(min(size - len(data), CHUNK_SIZE))
             except TimeoutError:
-                continue
+                continue 
 
             if not chunk:
                 raise ConnectionError("Peer closed connection")
@@ -111,10 +111,10 @@ class RecieverThread(QThread):
             data.extend(chunk)
         return bytes(data)
 
-    def recieveHeader(self, sock: socket) -> tuple[str, int]:
-        nameSize = int.from_bytes(self.recieve(sock, 1), "big")
-        fileName = self.recieve(sock, nameSize).decode()
-        fileSize = int.from_bytes(self.recieve(sock, 6), "big")
+    def _recieveHeader(self, sock: socket) -> tuple[str, int]:
+        nameSize = int.from_bytes(self._recieve(sock, 1), "big")
+        fileName = self._recieve(sock, nameSize).decode()
+        fileSize = int.from_bytes(self._recieve(sock, 6), "big")
 
         if fileSize > shutil.disk_usage(RECIEVED_DIR).free:
             raise ValueError("Not enough disk space")
@@ -122,15 +122,15 @@ class RecieverThread(QThread):
         if nameSize <= 0:
             raise ValueError("Bad name length")
 
-        _validateName(fileName)
+        self._validateName(fileName)
         
         return (fileName, fileSize)
 
-    def recieveFile(self, sock: socket) -> int:
-        fileName, fileSize = self.recieveHeader(sock)
+    def _recieveFile(self, sock: socket) -> int:
+        fileName, fileSize = self._recieveHeader(sock)
         header = len(fileName.encode()).to_bytes(1, "big") + fileName.encode() + fileSize.to_bytes(6, "big")
 
-        nonce = self.recieve(sock, 16)
+        nonce = self._recieve(sock, 16)
         cypher = AES.new(KEY, AES.MODE_EAX, nonce=nonce)
         cypher.update(header)
 
@@ -141,10 +141,10 @@ class RecieverThread(QThread):
             with open(tempPath, "wb") as fh:
                 remaining = fileSize
                 while remaining > 0:
-                    data = self.recieve(sock, min(CHUNK_SIZE, remaining))
+                    data = self._recieve(sock, min(CHUNK_SIZE, remaining))
                     fh.write(cypher.decrypt(data))
                     remaining -= len(data)
-            tag = self.recieve(sock, 16)
+            tag = self._recieve(sock, 16)
             cypher.verify(tag)
             os.replace(tempPath, finalPath)
         except BaseException:
@@ -156,8 +156,7 @@ class RecieverThread(QThread):
 
         return fileSize
 
-    def stop(self) -> None:
-        self.running = False
+
 class SenderThread(QThread):
     sentStatus = Signal(str)
     sentProgress = Signal(str)
@@ -167,9 +166,9 @@ class SenderThread(QThread):
         self.client = client
 
     def run(self):
-        self.sendFiles(self.client, self.removeFile, self.sentProgress)
+        self._sendFiles(self.client, self.removeFile, self.sentProgress)
 
-    def sendFiles(self, client: socket, removeFile: callable, sentProgress: callable) -> None:
+    def _sendFiles(self, client: socket, removeFile: callable, sentProgress: callable) -> None:
         fileNames = os.listdir(SEND_DIR)
         fileNames.remove(".gitkeep")
         sentProgress.emit(f"0/{len(fileNames)}")
