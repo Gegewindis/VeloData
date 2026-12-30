@@ -24,8 +24,6 @@ _RESERVED = {"CON", "PRN", "AUX", "NUL",
              *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
 
-
-
 def setUpReciever() -> tuple[socket, int]:
     serverSocket = socket(AF_INET, SOCK_STREAM)
     serverSocket.bind(('', 0))
@@ -154,6 +152,7 @@ class RecieverThread(QThread):
                 pass
             raise
 
+        sock.sendall(b"\x01")
         return fileSize
 
 
@@ -161,39 +160,51 @@ class SenderThread(QThread):
     sentStatus = Signal(str)
     sentProgress = Signal(str)
     removeFile = Signal(str)
+
     def __init__(self, client: socket):
         super().__init__()
         self.client = client
+        self.client.settimeout(10.0)    # don't block forever
+        self.running = True
 
     def run(self):
-        self._sendFiles(self.client, self.removeFile, self.sentProgress)
+        try:
+            fileNames = [
+                name for name in os.listdir(SEND_DIR)
+                if name != ".gitkeep" and os.path.isfile(os.path.join(SEND_DIR, name))
+            ]
+            self.sentProgress.emit(f"0/{len(fileNames)}")
 
-    def _sendFiles(self, client: socket, removeFile: callable, sentProgress: callable) -> None:
-        fileNames = os.listdir(SEND_DIR)
-        fileNames.remove(".gitkeep")
-        sentProgress.emit(f"0/{len(fileNames)}")
-        for i, fileName in enumerate(fileNames):
-            filePath = os.path.join(SEND_DIR, fileName)
-            fileSize = os.path.getsize(filePath)
-            nameBytes = fileName.encode()
-            header = len(nameBytes).to_bytes(1, "big") + nameBytes + fileSize.to_bytes(6, "big")
+            for count, fileName in enumerate(fileNames, start=1):
+                self._sendFile(fileName)
+                self.removeFile.emit(fileName)
+                self.sentProgress.emit(f"{count}/{len(fileNames)}")
+        except InterruptedError:        # stop() was called
+            pass
+        except OSError as e:            # network or file error
+            print(e)
+            self.sentStatus.emit("orange")
 
-            cypher = AES.new(KEY, AES.MODE_EAX)
-            cypher.update(header)
+    def _sendFile(self, fileName: str) -> None:
+        filePath = os.path.join(SEND_DIR, fileName)
+        fileSize = os.path.getsize(filePath)
+        nameBytes = fileName.encode()
+        header = len(nameBytes).to_bytes(1, "big") + nameBytes + fileSize.to_bytes(6, "big")
 
-            client.sendall(header)
-            client.sendall(cypher.nonce)
+        cypher = AES.new(KEY, AES.MODE_EAX)
+        cypher.update(header)
+        self.client.sendall(header + cypher.nonce)
 
-            with open(filePath, "rb") as fh:
-                while data := fh.read(CHUNK_SIZE):
-                    try:
-                        client.sendall(cypher.encrypt(data))
-                    except ConnectionError:
-                        self.sentStatus.emit("orange")
-                        return
+        with open(filePath, "rb") as fh:
+            while data := fh.read(CHUNK_SIZE):
+                if not self.running:
+                    raise InterruptedError
+                self.client.sendall(cypher.encrypt(data))
 
-            tag = cypher.digest()
-            client.sendall(tag)
+        self.client.sendall(cypher.digest())
 
-            removeFile.emit(fileName)
-            sentProgress.emit(f"{str(i + 1)}/{str(len(fileNames))}")
+        if self.client.recv(1) != b"\x01":
+            raise ConnectionError("Receiver did not confirm the file")
+
+    def stop(self) -> None:
+        self.running = False
