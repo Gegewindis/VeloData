@@ -4,6 +4,7 @@ from socket import (
     SOCK_STREAM,
     gethostbyname,
     gethostname,
+    create_connection
     )
 from Crypto.Cipher import AES
 import os
@@ -34,12 +35,11 @@ def setUpReciever() -> tuple[socket, int]:
 def getUserIp() -> str:
     return gethostbyname(gethostname())
 
-def senderConnect(hostName : str | int, port: int) -> socket:
-    client = socket(AF_INET, SOCK_STREAM)
+def senderConnect(hostName: str, port: int) -> socket | None:
     try:
-        client.connect((hostName, port))
-        return client
-    except:
+        return create_connection((hostName, port), timeout=5)
+    except (OSError, ValueError, OverflowError) as e:
+        print(e)
         return None
     
 class RecieverThread(QThread):

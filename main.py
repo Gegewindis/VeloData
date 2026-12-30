@@ -50,6 +50,8 @@ class MainWindow(QMainWindow):
     def removePushButton_callback(self):
         """Removes a current selected file"""
         fileName = self.ui.removeComboBox.currentText()
+        if not fileName:
+            return
         self.remove_file(fileName)
         
     def browsePushButton_callback(self):
@@ -61,7 +63,7 @@ class MainWindow(QMainWindow):
             if self.ui.removeComboBox.findText(fileName) >= 0:
                 continue
 
-            shutil.copy(filePath, f"Sending_files/{fileName}") # RETURNS A LIST
+            shutil.copy(filePath, os.path.join(SL.SEND_DIR, fileName))
 
             self.ui.removeComboBox.addItem(fileName)
             self.ui.addedFilesPlainTextEdit.insertPlainText(fileName + "\n")
@@ -69,14 +71,7 @@ class MainWindow(QMainWindow):
     def connectPushButton_callback(self):
         """Either tries to starts the connection process or ends the connection"""
         if self.senderSocket:
-            # Reset
-            self.senderSocket.close()
-            self.senderSocket = None
-
-            # UI reset
-            self.set_sender_status("red")
-            self.ui.connectPushButton.setText("Connect")
-            self.ui.recieverPushButton.setEnabled(True)
+            self.disconnect_sender()
             return
         
         # Disables page switching
@@ -87,8 +82,8 @@ class MainWindow(QMainWindow):
             self.ui.senderInfoPlainTextEdit.setPlainText("Please fill out the 'destination' field!")
             self.ui.recieverPushButton.setEnabled(True)
             return
-        if (port := self.ui.portLineEdit.text()) == "":
-            self.ui.senderInfoPlainTextEdit.setPlainText("Please fill out the 'port' field!")
+        if not (port := self.ui.portLineEdit.text()).isdigit():
+            self.ui.senderInfoPlainTextEdit.setPlainText("Please enter a number in the 'port' field!")
             self.ui.recieverPushButton.setEnabled(True)
             return
         
@@ -108,18 +103,20 @@ class MainWindow(QMainWindow):
             self.set_sender_status("red")
 
             # Enable page switch in case of fail
-            self.ui.recieverDestinationContainer.setEnabled(True)
+            self.ui.recieverPushButton.setEnabled(True)
 
     def sendPushButton_callback(self):
         """Sends the files"""
         if not self.senderSocket:
             return
         self.ui.sendPushButton.setEnabled(False)
+        self.ui.removePushButton.setEnabled(False)
         self.senderThread = SL.SenderThread(self.senderSocket)
         self.senderThread.removeFile.connect(self.remove_file)
         self.senderThread.sentProgress.connect(self.set_sent_progress)
-        self.senderThread.sentStatus.connect(self.set_sender_status)
+        self.senderThread.sentStatus.connect(self.on_send_failed)
         self.senderThread.finished.connect(lambda: self.ui.sendPushButton.setEnabled(True))
+        self.senderThread.finished.connect(lambda: self.ui.removePushButton.setEnabled(True))
         self.senderThread.start()
 
     def startPushButton_callback(self):
@@ -155,6 +152,27 @@ class MainWindow(QMainWindow):
         self.recieverThread.statusFunc.connect(self.set_reciever_status)
         self.recieverThread.downloadFunc.connect(self.set_downloaded)
         self.recieverThread.start()
+
+    def disconnect_sender(self):
+        """Stops the sender thread and closes the connection"""
+        if self.senderThread:
+            self.senderThread.stop()
+            self.senderThread.wait()
+            self.senderThread = None
+        if self.senderSocket:
+            self.senderSocket.close()
+            self.senderSocket = None
+
+        self.set_sender_status("red")
+        self.ui.connectPushButton.setText("Connect")
+        self.ui.recieverPushButton.setEnabled(True)
+        self.ui.sendPushButton.setEnabled(True)
+        self.ui.removePushButton.setEnabled(True)
+
+    def on_send_failed(self, color: str):
+        """Drops the broken connection after a failed send"""
+        self.disconnect_sender()
+        self.set_sender_status(color)
 
     # UI update methods
     def set_reciever_status(self, color: str) -> None:
@@ -206,24 +224,19 @@ class MainWindow(QMainWindow):
     # Cleanup method
     def closeEvent(self, event):
         """Method for cleanup before exiting"""
+        self.disconnect_sender()
+
+        if self.recieverThread:
+            self.recieverThread.stop()
+            self.recieverThread.wait()
+        if self.recieverSocket:
+            self.recieverSocket.close()
+
         for fileName in os.listdir(SL.SEND_DIR):
             if fileName != ".gitkeep":
-                os.remove(f"Sending_files/{fileName}")
+                os.remove(os.path.join(SL.SEND_DIR, fileName))
 
-        if window.senderSocket:
-            window.senderSocket.close()
-
-        if window.recieverSocket:
-            window.recieverSocket.close()
-
-        if window.recieverThread:
-            window.recieverThread.stop()
-            window.recieverThread.wait()
-
-        if window.senderThread:
-            window.senderThread.wait()
-
-        return super().closeEvent(event)
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":
